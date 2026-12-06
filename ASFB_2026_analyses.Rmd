@@ -348,7 +348,100 @@ plot_ranges / plot_diag
 
 ## 2.1. Quality control and visualising raw detection data
 
-Live coding!
+library(remora)
+
+# Run QC remora
+
+file_names <- list(det = "Data/Residency/IMOS_detections.csv",
+  rmeta = "Data/Residency/IMOS_receiver_deployment_metadata.csv",
+  tmeta = "Data/Residency/IMOS_transmitter_deployment_metadata.csv",
+  meas = "Data/Residency/IMOS_animal_measurements.csv")
+
+qc.out <- runQC(x = file_names,
+  .parallel = TRUE)
+
+qc.flag <- grabQC(qc.out, flag = "all")
+
+qc.valid <- subset(qc.flag, Detection_QC %in% c(1, 2))
+
+unique(qc.flag$Detection_QC)
+
+# Abbaccus plot
+df_plot <- qc.flag %>%
+  filter(Detection_QC %in% c(1,2)) %>%
+  mutate(date = as.Date(detection_datetime)) %>%
+  group_by(transmitter_deployment_id, transmitter_id,
+    date, station_name) %>% 
+  summarise(detecs = n(),
+    .groups = "drop_last")
+
+head(df_plot)
+
+ggplot() + theme_bw() +
+  geom_jitter(data = df_plot,
+    aes(x = date,
+      y = transmitter_id,
+      size = detecs,
+      colour = station_name),
+    height = 0.1
+    ) 
+
+# Residency analyses
+
+# < 6 min apart! 
+df.save <- qc.flag %>%
+  arrange(transmitter_deployment_id, detection_datetime) %>%
+  group_by(transmitter_deployment_id) %>%
+  mutate(Timelapse = as.numeric(difftime(detection_datetime,
+    lag(detection_datetime), units = "mins"))) %>%
+  ungroup() %>%
+  filter(is.na(Timelapse) | Timelapse >= 6) %>%
+  mutate(Timelapse.day = Timelapse / 60 / 24)
+
+summary(df.save) 
+
+# Remove timelapses < 1 day
+df.save <- df.save[-which(df.save$Timelapse.day < 1),]
+summary(df.save$Timelapse.day)
+df.break <- subset(df.save, !is.na(Timelapse))
+summary(df.break$Timelapse.day)
+
+# Log-transform temporal variable
+df.break$Log.timelapse <- log10(df.break$Timelapse.day + 0.00001)
+int.break <- classIntervals(df.break$Log.timelapse,
+  n = 2,
+  style = "fisher",
+  warnLargeN = FALSE)
+int.break <- 10^int.break$brks[2]
+thres.size <- round(int.break, 0)
+thres.size
+
+# Calculate number of visits and residency times
+df.visits <- df.break %>%
+  arrange(transmitter_id, detection_datetime) %>%
+  group_by(transmitter_id) %>%
+  mutate(Timelapse = round(as.numeric(difftime(detection_datetime,
+    lag(detection_datetime),
+    units = "days"))),
+  Visit = cumsum(is.na(Timelapse) | Timelapse > 5)) %>%
+  ungroup()
+
+visit.summary <- df.visits %>%
+  group_by(transmitter_id, Visit) %>%
+  summarise(n_det = n(),
+    start = min(detection_datetime),
+    end = max(detection_datetime),
+    residency = round(as.numeric(difftime(end, start, units = "days"))),
+    .groups = "drop") %>%
+  filter(n_det > 1)
+
+summary(visit.summary)
+
+# Plot
+ggplot() + theme_bw() +
+  geom_boxplot(data = visit.summary,
+    aes(x = transmitter_id, y = residency)) +
+  labs(x = "Transmitter")
 
 ## 2.2. Home range analysis and habitat associations
 
